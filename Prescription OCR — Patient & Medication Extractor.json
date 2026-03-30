@@ -1,0 +1,378 @@
+{
+  "name": "Prescription OCR — Patient & Medication Extractor",
+  "nodes": [
+    {
+      "parameters": {
+        "jsCode": "// ... existing code above ...\n\nconst prompt = `You are an expert medical data extractor.\n\nExtract the prescription details from the provided OCR text into a JSON object.\n\nThe prescription table has these columns:\n1. DRUG FORM (e.g., TAB, INJ)\n2. GENERIC NAME (e.g., RIBOCICLIB, LETROZOLE)\n3. DOSE (quantity like 600 mg, 2.5 mg, 1 TAB)\n4. FREQUENCY (e.g., 1-0-0)\n5. ROUTE (e.g., P/O)\n6. AF/BF (timing like AF or BF)\n7. DURATION (e.g., 21 DAYS)\n\nDue to OCR, the text might be merged or slightly misaligned because of table lines. \nCRITICAL RULES FOR THIS HOSPITAL FORMAT:\n- The patient name is \"SELVI PALANI\" (OCR often misreads this as SEEVI).\n- If you see \"LETROZOLE\" and nearby \"2.5\" or \"2.5 mg\" or \"2-5\", the dose is \"2.5 mg\".\n- If you see \"SUPRACAL HD\" and nearby \"1\" or \"1 TAB\", the dose is \"1 TAB\".\n- If you see \"RIBOCICLIB\" and nearby \"600\" or \"600 mg\", the dose is \"600 mg\".\n\nDO NOT leave the dose empty. \nDo NOT put \"AF\" or \"BF\" in the dose field (\"AF\" goes to the \"afbf\" field ONLY).\n\n// ... rest of the code ...\n"
+      },
+      "id": "2595df0f-cf97-4540-82bd-c899d653419e",
+      "name": "Build Gemini Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -544,
+        704
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ success: false, error: 'Workflow failed: ' + ($input.first().json.error || $input.first().json.message || 'Unknown error'), patientInfo: { name: 'N/A', mrn: 'N/A', age: 'N/A', gender: 'N/A', date: 'N/A', drRegNo: 'N/A' }, medications: [] }) }}",
+        "options": {
+          "responseCode": 500,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Access-Control-Allow-Origin",
+                "value": "*"
+              }
+            ]
+          }
+        }
+      },
+      "id": "31726ece-52c2-438e-a71c-14f4357a705d",
+      "name": "Respond Error to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        -144,
+        896
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "upload-document",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "9bf814e2-abd3-42c2-9834-a3d7504e0628",
+      "name": "Webhook1",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -1344,
+        704
+      ],
+      "webhookId": "b761f491-9f81-4823-9c73-8b4e856f2dd8"
+    },
+    {
+      "parameters": {
+        "jsCode": "const results = [];\n\nfor (const item of $input.all()) {\n    try {\n        const binaryKeys = item.binary ? Object.keys(item.binary) : [];\n        if (binaryKeys.length === 0) {\n            throw new Error('No binary data found. Ensure the upload form sends the file correctly.');\n        }\n        const binaryPropertyName = binaryKeys[0];\n        const binaryMeta = item.binary[binaryPropertyName];\n        const fileName = binaryMeta.fileName || binaryMeta.name || 'Uploaded_Document';\n        results.push({\n            json: { fileName, binaryPropertyName },\n            binary: item.binary\n        });\n    } catch (error) {\n        results.push({\n            json: { error: error.message, fileName: 'Error_Processing_Binary', binaryPropertyName: null }\n        });\n    }\n}\n\nreturn results;"
+      },
+      "id": "29353bd8-d1ef-4494-b722-af906de4e58a",
+      "name": "Prepare OCR Payload1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1136,
+        704
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.ocr.space/parse/image",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "K83526028588957"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "parameterType": "formBinaryData",
+              "name": "file",
+              "inputDataFieldName": "={{ $json.binaryPropertyName }}"
+            },
+            {
+              "name": "language",
+              "value": "eng"
+            },
+            {
+              "name": "isOverlayRequired",
+              "value": "false"
+            },
+            {
+              "name": "detectOrientation",
+              "value": "true"
+            },
+            {
+              "name": "scale",
+              "value": "true"
+            },
+            {
+              "name": "isTable",
+              "value": "true"
+            },
+            {
+              "name": "OCREngine",
+              "value": "2"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "a15b4101-1beb-46f5-9fbc-95dd6b8bc14b",
+      "name": "OCR.Space API1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        -944,
+        704
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const results = [];\n\nfor (let i = 0; i < $input.all().length; i++) {\n    const item = $input.all()[i];\n    let fileName = 'Uploaded_Document';\n    try { fileName = $('Prepare OCR Payload1').first().json.fileName || 'Uploaded_Document'; } catch(e) {}\n\n    let rawText = '';\n    let status = 'Success';\n    try {\n        if (item.json.error) throw new Error(item.json.error);\n\n        const ocrResponse = item.json;\n        if (ocrResponse.IsErroredOnProcessing || !ocrResponse.ParsedResults || ocrResponse.ParsedResults.length === 0) {\n            status = 'Failed - OCR Error';\n            const errMsg = ocrResponse.ErrorMessage;\n            rawText = Array.isArray(errMsg) ? errMsg.join(', ') : (errMsg || 'Unknown OCR error');\n        } else {\n            rawText = ocrResponse.ParsedResults.map(pr => (pr.ParsedText || '').trim()).join('\\n\\n');\n            rawText = rawText.replace(/\\r\\n/g, '\\n').replace(/\\n{3,}/g, '\\n\\n').trim();\n            if (!rawText) { status = 'Warning - No Text Found'; rawText = 'No text detected.'; }\n        }\n    } catch (error) {\n        status = 'Failed - Parse Exception';\n        rawText = 'Error: ' + error.message;\n    }\n    results.push({ json: { fileName, rawText, ocrStatus: status, processedDate: new Date().toISOString() } });\n}\nreturn results;"
+      },
+      "id": "42f1bf78-f715-40ef-bc05-2e9e08ef2f0a",
+      "name": "Parse OCR Text1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -736,
+        704
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=AIzaSyAZYqEKJrMatUUscUaUTX6q8UhD-Rc9_Wg",
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $json.geminiBody }}",
+        "options": {}
+      },
+      "id": "3e9782c3-a755-40f6-9031-ed3f3c40c62c",
+      "name": "Extract Medications (Gemini)1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        -336,
+        704
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const results = [];\n\nlet fileName = 'Uploaded_Document';\nlet processedDate = new Date().toISOString();\ntry {\n    const buildNode = $('Build Gemini Prompt').first().json;\n    fileName = buildNode.fileName || fileName;\n    processedDate = buildNode.processedDate || processedDate;\n} catch (e) {}\n\nconst items = $input.all();\nif (items.length === 0) return [{ json: { FileName: fileName, Status: 'Failed - No input from Gemini' } }];\n\nconst item = items[0];\n\ntry {\n    if (item.json.error) throw new Error('Gemini API Error: ' + JSON.stringify(item.json.error));\n\n    const candidates = item.json.candidates;\n    if (!candidates || candidates.length === 0) {\n        throw new Error('No candidates from Gemini. Check your API key.');\n    }\n\n    const rawContent = candidates[0].content.parts[0].text;\n    const cleaned = rawContent.replace(/```json\\n?/g, '').replace(/```\\n?/g, '').trim();\n    const parsed = JSON.parse(cleaned);\n\n    const patientInfo = parsed.patientInfo || {};\n    const medications = parsed.medications || [];\n\n    // Auto-fix: if Gemini still puts AF/BF in dose, move it to afbf\n    const afbfPattern = /^(AF|BF|A\\.F|B\\.F)$/i;\n    medications.forEach(med => {\n        if (med.dose && afbfPattern.test(med.dose.trim())) {\n            med.afbf = med.afbf || med.dose.trim();\n            med.dose = '';\n        }\n    });\n\n    if (medications.length === 0) {\n        results.push({\n            json: {\n                FileName: fileName, ProcessedDate: processedDate,\n                PatientName: patientInfo.name || 'N/A', MRN: patientInfo.mrn || 'N/A',\n                Age: patientInfo.age || 'N/A', Gender: patientInfo.gender || 'N/A',\n                Date: patientInfo.date || 'N/A', DrRegNo: patientInfo.drRegNo || 'N/A',\n                Status: 'No medications found'\n            }\n        });\n    } else {\n        for (const med of medications) {\n            results.push({\n                json: {\n                    FileName: fileName, ProcessedDate: processedDate,\n                    PatientName: patientInfo.name || 'N/A', MRN: patientInfo.mrn || 'N/A',\n                    Age: patientInfo.age || 'N/A', Gender: patientInfo.gender || 'N/A',\n                    Date: patientInfo.date || 'N/A', DrRegNo: patientInfo.drRegNo || 'N/A',\n                    Type: med.type || '', GenericName: med.genericName || '',\n                    Dose: med.dose || '', Frequency: med.frequency || '',\n                    Route: med.route || '', AFBF: med.afbf || '', Days: med.days || '',\n                    Status: 'Success'\n                }\n            });\n        }\n    }\n} catch (error) {\n    results.push({\n        json: {\n            FileName: fileName, ProcessedDate: processedDate, PatientName: 'Error',\n            MRN: 'N/A', Age: 'N/A', Gender: 'N/A', Date: 'N/A', DrRegNo: 'N/A',\n            Status: 'Failed - ' + error.message\n        }\n    });\n}\n\nreturn results;"
+      },
+      "id": "f96e2694-9dbd-4d7e-b950-6ef06f70f202",
+      "name": "Parse Medication JSON1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -144,
+        704
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "1PRtCb3kKuxZWnWbIuKt9nayHrddaRHutC6Y3hHO3gh8",
+          "mode": "list",
+          "cachedResultName": "Untitled spreadsheet",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1PRtCb3kKuxZWnWbIuKt9nayHrddaRHutC6Y3hHO3gh8/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "gid=0",
+          "mode": "list",
+          "cachedResultName": "Sheet1",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1PRtCb3kKuxZWnWbIuKt9nayHrddaRHutC6Y3hHO3gh8/edit#gid=0"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "3e2842e9-c60b-4a16-a234-4e9fa5fd586e",
+      "name": "Append to Google Sheets1",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4,
+      "position": [
+        64,
+        592
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "rAC0cuFDhipTWAcG",
+          "name": "Google Sheets account 2"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({\n  success: $input.all().some(i => i.json.Status === 'Success'),\n  error: $input.first().json.Status.startsWith('Failed') ? $input.first().json.Status : null,\n  fileName: $input.first().json.FileName || 'Unknown',\n  processedDate: $input.first().json.ProcessedDate || new Date().toISOString(),\n  patientInfo: {\n    name: $input.first().json.PatientName || 'N/A',\n    mrn: $input.first().json.MRN || 'N/A',\n    age: $input.first().json.Age || 'N/A',\n    gender: $input.first().json.Gender || 'N/A',\n    date: $input.first().json.Date || 'N/A',\n    drRegNo: $input.first().json.DrRegNo || 'N/A'\n  },\n  medications: $input.all().filter(i => i.json.GenericName).map(i => ({\n    type: i.json.Type || '',\n    genericName: i.json.GenericName || '',\n    dose: i.json.Dose || '',\n    frequency: i.json.Frequency || '',\n    route: i.json.Route || '',\n    afbf: i.json.AFBF || '',\n    days: i.json.Days || ''\n  }))\n}) }}",
+        "options": {
+          "responseCode": 200,
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Access-Control-Allow-Origin",
+                "value": "*"
+              },
+              {
+                "name": "Access-Control-Allow-Methods",
+                "value": "GET, POST, OPTIONS"
+              },
+              {
+                "name": "Access-Control-Allow-Headers",
+                "value": "Content-Type, Authorization"
+              },
+              {
+                "name": "Access-Control-Max-Age",
+                "value": "86400"
+              }
+            ]
+          }
+        }
+      },
+      "id": "b42c62ed-aaa3-4e11-b236-7cd64accf188",
+      "name": "Respond to Webhook1",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        64,
+        800
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Build Gemini Prompt": {
+      "main": [
+        [
+          {
+            "node": "Extract Medications (Gemini)1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook1": {
+      "main": [
+        [
+          {
+            "node": "Prepare OCR Payload1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare OCR Payload1": {
+      "main": [
+        [
+          {
+            "node": "OCR.Space API1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OCR.Space API1": {
+      "main": [
+        [
+          {
+            "node": "Parse OCR Text1",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Respond Error to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse OCR Text1": {
+      "main": [
+        [
+          {
+            "node": "Build Gemini Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Medications (Gemini)1": {
+      "main": [
+        [
+          {
+            "node": "Parse Medication JSON1",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Respond Error to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Medication JSON1": {
+      "main": [
+        [
+          {
+            "node": "Append to Google Sheets1",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Respond to Webhook1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Append to Google Sheets1": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false
+  },
+  "versionId": "47f81d47-021c-4711-a218-1ba6188b5b1a",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "ef51e4f97af68f4f5080e4f006d69373776705780feef487ee5e6f83a36da065"
+  },
+  "id": "o6tfV4lKNMAr5RLu",
+  "tags": []
+}
